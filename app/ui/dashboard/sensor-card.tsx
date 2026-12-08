@@ -8,7 +8,7 @@ import { TrendingUp, TrendingDown, Minus } from "lucide-react"
 
 interface SensorCardProps {
   title: string
-  value: number
+  value: number | null
   unit: string
   icon: React.ReactNode
   trend?: "up" | "down" | "stable"
@@ -56,7 +56,9 @@ export function SensorCard({
       <CardContent>
         <div className="flex items-baseline gap-2">
           <span className={cn("text-3xl font-bold", statusColors[status])}>
-            {value.toLocaleString("id-ID", { maximumFractionDigits: 1 })}
+            {value === null
+              ? "—"
+              : value.toLocaleString("id-ID", { maximumFractionDigits: 2 })}
           </span>
           <span className="text-sm text-muted-foreground">{unit}</span>
         </div>
@@ -76,7 +78,7 @@ export function SensorCard({
           </div>
         )}
 
-        {min !== undefined && max !== undefined && (
+        {value !== null && min !== undefined && max !== undefined && (
           <div className="mt-3">
             <div className="flex justify-between text-xs text-muted-foreground mb-1">
               <span>Min: {min}</span>

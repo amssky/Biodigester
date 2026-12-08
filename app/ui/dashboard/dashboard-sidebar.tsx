@@ -58,8 +58,8 @@ export function DashboardSidebar() {
             <Activity className="h-4 w-4 text-primary" />
           </div>
           <div className="flex-1 min-w-0">
-            <p className="text-xs text-muted-foreground">Status Sistem</p>
-            <p className="text-sm font-medium text-primary">Online</p>
+            <p className="text-xs text-muted-foreground">Aplikasi</p>
+            <p className="text-sm font-medium text-primary">Biodigester</p>
           </div>
         </div>
       </div>

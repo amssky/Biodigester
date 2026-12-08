@@ -1,354 +1,421 @@
-"use client"
+"use client";
 
-import { useState, useEffect, useCallback } from "react"
-import { Download } from "lucide-react"
-import { DashboardSidebar } from "@/app/ui/dashboard/dashboard-sidebar"
-import { DashboardHeader } from "@/app/ui/dashboard/dashboard-header"
-import { MobileNav } from "@/app/ui/dashboard/mobile.nav"
-import { SensorHistoryChart } from "@/app/ui/dashboard/sensor-history-chart"
-import { SensorDataTable } from "@/app/ui/dashboard/sensor-data-table"
-import { Button } from "@/component/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/component/card"
+import { useCallback, useEffect, useState } from "react";
+import { Download, RefreshCw } from "lucide-react";
+import { DashboardSidebar } from "@/app/ui/dashboard/dashboard-sidebar";
+import { DashboardHeader } from "@/app/ui/dashboard/dashboard-header";
+import { MobileNav } from "@/app/ui/dashboard/mobile.nav";
+import {
+  SensorDataTable,
+  type SensorTableReading,
+} from "@/app/ui/dashboard/sensor-data-table";
+import { SensorHistoryChart } from "@/app/ui/dashboard/sensor-history-chart";
+import { Button } from "@/component/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/component/card";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/component/select"
+} from "@/component/select";
+import type {
+  HistoryStatistics,
+  ReadingHistoryResponse,
+  ReadingRecord,
+  ReadingSeriesResponse,
+  SensorStatistics,
+} from "@/lib/readings-client";
+import {
+  clearHistoryCache,
+  getCachedHistory,
+  setCachedHistory,
+  toCachedHistoryData,
+  updateCachedHistoryPage,
+} from "@/lib/readings-cache";
+import {
+  formatChartTime,
+  formatReadingTime,
+  getRangeStart,
+} from "@/lib/readings-client";
 
-type TimeRange = "1d" | "1w" | "1m"
-type SensorType = "all" | "temperature" | "pressure" | "gasVolume" | "methane"
+type TimeRange = "1d" | "1w" | "1m";
+type SensorType =
+  | "tempC"
+  | "pressureKpa"
+  | "mq135Ppm"
+  | "mq4Ppm"
+  | "flowRateAvgLMin"
+  | "flowVolumeIntervalL"
+  | "flowVolumeTotalL";
 
-// Generate mock sensor data
-function generateSensorData(timeRange: TimeRange) {
-  const now = new Date()
-  const points = timeRange === "1d" ? 24 : timeRange === "1w" ? 7 : 30
-  const data = []
+const sensorDefinitions: Record<
+  SensorType,
+  { label: string; unit: string; color: string }
+> = {
+  tempC: { label: "Suhu", unit: "°C", color: "#4ade80" },
+  pressureKpa: { label: "Tekanan", unit: "kPa", color: "#60a5fa" },
+  mq135Ppm: { label: "MQ-135", unit: "ppm", color: "#f472b6" },
+  mq4Ppm: { label: "MQ-4", unit: "ppm", color: "#c084fc" },
+  flowRateAvgLMin: { label: "Laju aliran", unit: "L/min", color: "#facc15" },
+  flowVolumeIntervalL: {
+    label: "Volume interval",
+    unit: "L",
+    color: "#fb923c",
+  },
+  flowVolumeTotalL: {
+    label: "Volume total",
+    unit: "L",
+    color: "#f97316",
+  },
+};
 
-  for (let i = points - 1; i >= 0; i--) {
-    const date = new Date(now)
-    if (timeRange === "1d") {
-      date.setHours(date.getHours() - i)
-    } else {
-      date.setDate(date.getDate() - i)
-    }
+const emptyStatistics: HistoryStatistics = {
+  count: 0,
+  tempC: { avg: null, min: null, max: null },
+  pressureKpa: { avg: null, min: null, max: null },
+  mq135Ppm: { avg: null, min: null, max: null },
+  mq4Ppm: { avg: null, min: null, max: null },
+  flowRateAvgLMin: { avg: null, min: null, max: null },
+  flowVolumeIntervalL: { avg: null, min: null, max: null },
+  flowVolumeTotalL: { avg: null, min: null, max: null },
+};
 
-    const baseTemp = 35 + Math.random() * 5
-    const basePressure = 1.2 + Math.random() * 0.3
-    const baseGas = 15 + Math.random() * 8
-    const baseMethane = 55 + Math.random() * 10
-
-    data.push({
-      time: timeRange === "1d" 
-        ? date.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })
-        : date.toLocaleDateString("id-ID", { day: "2-digit", month: "short" }),
-      temperature: Number(baseTemp.toFixed(1)),
-      pressure: Number(basePressure.toFixed(2)),
-      gasVolume: Number(baseGas.toFixed(1)),
-      methane: Number(baseMethane.toFixed(1)),
-    })
-  }
-  return data
+function toTableRow(reading: ReadingRecord): SensorTableReading {
+  return {
+    id: `${reading.deviceId}-${reading.serverTimestampEpoch}`,
+    timestamp: formatReadingTime(reading.eventTimestampEpoch),
+    tempC: reading.sensors.tempC,
+    pressureKpa: reading.sensors.pressureKpa,
+    mq135Ppm: reading.sensors.mq135Ppm,
+    mq4Ppm: reading.sensors.mq4Ppm,
+    flowRateAvgLMin: reading.sensors.flowRateAvgLMin,
+    flowVolumeIntervalL: reading.sensors.flowVolumeIntervalL,
+    flowVolumeTotalL: reading.sensors.flowVolumeTotalL,
+  };
 }
 
-// Generate table data
-function generateTableData(count: number = 20) {
-  const data = []
-  const now = new Date()
-
-  for (let i = 0; i < count; i++) {
-    const date = new Date(now)
-    date.setMinutes(date.getMinutes() - i * 30)
-
-    const temp = 35 + Math.random() * 5
-    const pressure = 1.2 + Math.random() * 0.3
-    const gas = 15 + Math.random() * 8
-    const methane = 55 + Math.random() * 10
-
-    let status: "normal" | "warning" | "critical" = "normal"
-    if (temp > 39 || pressure > 1.4) status = "warning"
-    if (temp > 42 || pressure > 1.5) status = "critical"
-
-    data.push({
-      id: `reading-${i}`,
-      timestamp: date.toLocaleString("id-ID", {
-        day: "2-digit",
-        month: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
-      temperature: Number(temp.toFixed(1)),
-      pressure: Number(pressure.toFixed(2)),
-      gasVolume: Number(gas.toFixed(1)),
-      methane: Number(methane.toFixed(1)),
-      status,
-    })
-  }
-  return data
-}
-
-const sensorLabels: Record<SensorType, string> = {
-  all: "Semua Sensor",
-  temperature: "Suhu",
-  pressure: "Tekanan",
-  gasVolume: "Volume Gas",
-  methane: "Metana",
+function formatStatistic(value: number | null, unit: string) {
+  return value === null
+    ? "—"
+    : `${value.toLocaleString("id-ID", { maximumFractionDigits: 2 })} ${unit}`;
 }
 
 export default function HistoryPage() {
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
-  const [timeRange, setTimeRange] = useState<TimeRange>("1d")
-  const [sensorType, setSensorType] = useState<SensorType>("all")
-  const [historyData, setHistoryData] = useState(generateSensorData("1d"))
-  const [tableData, setTableData] = useState(generateTableData(20))
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [timeRange, setTimeRange] = useState<TimeRange>("1d");
+  const [sensorType, setSensorType] = useState<SensorType>("tempC");
+  const [series, setSeries] = useState<ReadingSeriesResponse | null>(null);
+  const [tableData, setTableData] = useState<SensorTableReading[]>([]);
+  const [nextBefore, setNextBefore] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
+  const [error, setError] = useState("");
 
-  const refreshData = useCallback(() => {
-    setHistoryData(generateSensorData(timeRange))
-    setTableData(generateTableData(20))
-  }, [timeRange])
+  const loadData = useCallback(async (forceRefresh = false) => {
+    const cached = getCachedHistory(timeRange);
+    if (cached) {
+      setSeries(cached.data.series);
+      setTableData(cached.data.readings.map(toTableRow));
+      setNextBefore(cached.data.nextBefore);
+    }
+    if (cached?.isFresh && !forceRefresh) {
+      setLoading(false);
+      setError("");
+      return true;
+    }
+
+    setLoading(!cached);
+    setError("");
+    try {
+      const from = getRangeStart(timeRange).toISOString();
+      const to = new Date().toISOString();
+      const [seriesResponse, historyResponse] = await Promise.all([
+        fetch(
+          `/api/readings/series?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&buckets=300`,
+          { cache: "no-store" },
+        ),
+        fetch(
+          `/api/readings/history?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=30`,
+          { cache: "no-store" },
+        ),
+      ]);
+      const [seriesBody, historyBody] = await Promise.all([
+        seriesResponse.json(),
+        historyResponse.json(),
+      ]);
+      if (!seriesResponse.ok) {
+        throw new Error(seriesBody.error || "Gagal memuat statistik");
+      }
+      if (!historyResponse.ok) {
+        throw new Error(historyBody.error || "Gagal memuat riwayat");
+      }
+
+      const nextSeries = seriesBody as ReadingSeriesResponse;
+      const nextHistory = historyBody as ReadingHistoryResponse;
+      setCachedHistory(timeRange, toCachedHistoryData(nextSeries, nextHistory));
+      setSeries(nextSeries);
+      setTableData(nextHistory.readings.map(toTableRow));
+      setNextBefore(nextHistory.nextBefore);
+      return true;
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error
+          ? loadError.message
+          : "Gagal mengambil data historis",
+      );
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }, [timeRange]);
 
   useEffect(() => {
-    setHistoryData(generateSensorData(timeRange))
-    setTableData(generateTableData(timeRange === "1d" ? 20 : timeRange === "1w" ? 50 : 100))
-  }, [timeRange])
+    void loadData();
+  }, [loadData]);
 
-  const handleExport = () => {
-    // Create CSV content
-    const headers = ["Waktu", "Suhu (°C)", "Tekanan (bar)", "Volume Gas (m³/h)", "Metana (%)", "Status"]
-    const rows = tableData.map((row) => [
-      row.timestamp,
-      row.temperature,
-      row.pressure,
-      row.gasVolume,
-      row.methane,
-      row.status,
-    ])
-    const csvContent = [headers, ...rows].map((row) => row.join(",")).join("\n")
+  async function refreshFromFlespi() {
+    if (refreshing) return;
+    setRefreshing(true);
+    setError("");
+    setImportMessage("Memeriksa status import dan mengambil data dari Flespi...");
+    try {
+      const response = await fetch("/api/admin/flespi-import", {
+        method: "POST",
+        cache: "no-store",
+      });
+      const payload = await response.json();
+      if (!response.ok) {
+        throw new Error(payload.error || "Gagal memperbarui data");
+      }
 
-    // Download
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" })
-    const link = document.createElement("a")
-    link.href = URL.createObjectURL(blob)
-    link.download = `biodigester-data-${timeRange}.csv`
-    link.click()
-  }
-
-  const getStatistics = () => {
-    const temps = historyData.map((d) => d.temperature)
-    const pressures = historyData.map((d) => d.pressure)
-    const gases = historyData.map((d) => d.gasVolume)
-    const methanes = historyData.map((d) => d.methane)
-
-    return {
-      temperature: {
-        avg: (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1),
-        min: Math.min(...temps).toFixed(1),
-        max: Math.max(...temps).toFixed(1),
-      },
-      pressure: {
-        avg: (pressures.reduce((a, b) => a + b, 0) / pressures.length).toFixed(2),
-        min: Math.min(...pressures).toFixed(2),
-        max: Math.max(...pressures).toFixed(2),
-      },
-      gasVolume: {
-        avg: (gases.reduce((a, b) => a + b, 0) / gases.length).toFixed(1),
-        min: Math.min(...gases).toFixed(1),
-        max: Math.max(...gases).toFixed(1),
-      },
-      methane: {
-        avg: (methanes.reduce((a, b) => a + b, 0) / methanes.length).toFixed(1),
-        min: Math.min(...methanes).toFixed(1),
-        max: Math.max(...methanes).toFixed(1),
-      },
+      clearHistoryCache();
+      const refreshed = await loadData(true);
+      const result = payload as {
+        recordsRead: number;
+        inserted: number;
+        updated: number;
+        hasMore: boolean;
+      };
+      setImportMessage(
+        `Import selesai: ${result.recordsRead} record dibaca, ${result.inserted} baru, ${result.updated} diperbarui.` +
+          (result.hasMore ? " Masih ada data; Anda dapat melanjutkan setelah batas waktu." : "") +
+          (refreshed ? " Tampilan sudah diperbarui." : " Import berhasil, tetapi pemuatan riwayat gagal."),
+      );
+    } catch (refreshError) {
+      setImportMessage("");
+      setError(
+        refreshError instanceof Error
+          ? refreshError.message
+          : "Gagal memperbarui data dari Flespi",
+      );
+    } finally {
+      setRefreshing(false);
     }
   }
 
-  const stats = getStatistics()
+  async function loadMore() {
+    if (nextBefore === null || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const from = getRangeStart(timeRange).toISOString();
+      const to = new Date().toISOString();
+      const query = new URLSearchParams({
+        from,
+        to,
+        limit: "30",
+        before: String(nextBefore),
+      });
+      const response = await fetch(`/api/readings/history?${query}`, {
+        cache: "no-store",
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || "Gagal memuat riwayat");
+      const result = body as ReadingHistoryResponse;
+      const olderRows = result.readings.map(toTableRow);
+      updateCachedHistoryPage(
+        timeRange,
+        result.readings,
+        result.nextBefore,
+      );
+      setTableData((current) => [...olderRows, ...current]);
+      setNextBefore(result.nextBefore);
+    } catch (loadError) {
+      setError(
+        loadError instanceof Error ? loadError.message : "Gagal memuat riwayat",
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
-  const showChart = (type: SensorType) =>
-    sensorType === "all" || sensorType === type
+  function exportCsv() {
+    const headers = [
+      "Waktu (WITA)",
+      "Suhu (°C)",
+      "Tekanan (kPa)",
+      "MQ-135 (ppm)",
+      "MQ-4 (ppm)",
+      "Laju aliran (L/min)",
+      "Volume interval (L)",
+      "Volume total (L)",
+    ];
+    const rows = tableData.map((reading) => [
+      reading.timestamp,
+      reading.tempC,
+      reading.pressureKpa,
+      reading.mq135Ppm,
+      reading.mq4Ppm,
+      reading.flowRateAvgLMin,
+      reading.flowVolumeIntervalL,
+      reading.flowVolumeTotalL,
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) =>
+        row
+          .map((value) => {
+            const text = value === null || value === undefined ? "" : String(value);
+            return `"${text.replaceAll('"', '""')}"`;
+          })
+          .join(","),
+      )
+      .join("\r\n");
+    const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `biodigester-history-${timeRange}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const statistics: HistoryStatistics = series?.statistics ?? emptyStatistics;
+  const definition = sensorDefinitions[sensorType];
+  const selectedStats = statistics[sensorType] as SensorStatistics;
 
   return (
     <div className="min-h-screen bg-background">
       <DashboardSidebar />
       <MobileNav open={mobileNavOpen} onOpenChange={setMobileNavOpen} />
-
       <div className="lg:pl-64">
         <DashboardHeader
           title="Data Historis"
-          subtitle="Analisis data sensor dari waktu ke waktu"
+          subtitle="Analisis data sensor tersimpan"
           showTimeFilter
           timeRange={timeRange}
           onTimeRangeChange={setTimeRange}
-          onRefresh={refreshData}
+          onRefresh={() => void loadData(true)}
           onMenuClick={() => setMobileNavOpen(true)}
         />
 
-        <main className="p-4 lg:p-6 space-y-6">
-          {/* Filter and Export */}
-          <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-            <div className="flex items-center gap-3">
-              <span className="text-sm text-muted-foreground">Filter Sensor:</span>
-              <Select value={sensorType} onValueChange={(v) => setSensorType(v as SensorType)}>
-                <SelectTrigger className="w-[180px]">
+        <main className="space-y-6 p-4 lg:p-6">
+          <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center">
+            <label className="flex items-center gap-3 text-sm text-muted-foreground">
+              Sensor:
+              <Select
+                value={sensorType}
+                onValueChange={(value) => setSensorType(value as SensorType)}
+              >
+                <SelectTrigger className="w-[200px]">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {Object.entries(sensorLabels).map(([value, label]) => (
+                  {Object.entries(sensorDefinitions).map(([value, item]) => (
                     <SelectItem key={value} value={value}>
-                      {label}
+                      {item.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-            </div>
-            <Button onClick={handleExport} variant="outline" className="gap-2 bg-transparent">
+            </label>
+            <Button
+              onClick={() => void refreshFromFlespi()}
+              variant="outline"
+              className="gap-2"
+              disabled={refreshing || loading || loadingMore}
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Memperbarui..." : "Tarik data terbaru"}
+            </Button>
+            <Button
+              onClick={exportCsv}
+              variant="outline"
+              className="gap-2"
+              disabled={tableData.length === 0}
+            >
               <Download className="h-4 w-4" />
-              Export CSV
+              Ekspor baris dimuat
             </Button>
           </div>
 
-          {/* Statistics Cards */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {showChart("temperature") && (
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
-                    Statistik Suhu
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Rata-rata</span>
-                    <span className="text-sm font-medium">{stats.temperature.avg}°C</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Min</span>
-                    <span className="text-sm font-medium">{stats.temperature.min}°C</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Max</span>
-                    <span className="text-sm font-medium">{stats.temperature.max}°C</span>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-            {showChart("pressure") && (
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
-                    Statistik Tekanan
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Rata-rata</span>
-                    <span className="text-sm font-medium">{stats.pressure.avg} bar</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Min</span>
-                    <span className="text-sm font-medium">{stats.pressure.min} bar</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Max</span>
-                    <span className="text-sm font-medium">{stats.pressure.max} bar</span>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-            {showChart("gasVolume") && (
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
-                    Statistik Volume Gas
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Rata-rata</span>
-                    <span className="text-sm font-medium">{stats.gasVolume.avg} m³/h</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Min</span>
-                    <span className="text-sm font-medium">{stats.gasVolume.min} m³/h</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Max</span>
-                    <span className="text-sm font-medium">{stats.gasVolume.max} m³/h</span>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-            {showChart("methane") && (
-              <Card>
-                <CardHeader className="pb-2">
-                  <CardTitle className="text-sm font-medium text-muted-foreground">
-                    Statistik Metana
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-1">
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Rata-rata</span>
-                    <span className="text-sm font-medium">{stats.methane.avg}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Min</span>
-                    <span className="text-sm font-medium">{stats.methane.min}%</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-xs text-muted-foreground">Max</span>
-                    <span className="text-sm font-medium">{stats.methane.max}%</span>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-          </div>
+          {error && (
+            <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+              Gagal memuat data: {error}
+            </p>
+          )}
+          {importMessage && (
+            <p role="status" className="rounded-md border border-border p-3 text-sm text-muted-foreground">
+              {importMessage}
+            </p>
+          )}
 
-          {/* Charts */}
-          <div className="grid gap-4 md:grid-cols-2">
-            {showChart("temperature") && (
-              <SensorHistoryChart
-                title="Riwayat Suhu"
-                data={historyData.map((d) => ({ time: d.time, value: d.temperature }))}
-                unit="°C"
-                color="#4ade80"
-                gradientId="temperature-gradient-history"
-              />
-            )}
-            {showChart("pressure") && (
-              <SensorHistoryChart
-                title="Riwayat Tekanan"
-                data={historyData.map((d) => ({ time: d.time, value: d.pressure }))}
-                unit="bar"
-                color="#60a5fa"
-                gradientId="pressure-gradient-history"
-              />
-            )}
-            {showChart("gasVolume") && (
-              <SensorHistoryChart
-                title="Riwayat Volume Gas"
-                data={historyData.map((d) => ({ time: d.time, value: d.gasVolume }))}
-                unit="m³/h"
-                color="#facc15"
-                gradientId="gas-gradient-history"
-              />
-            )}
-            {showChart("methane") && (
-              <SensorHistoryChart
-                title="Riwayat Metana"
-                data={historyData.map((d) => ({ time: d.time, value: d.methane }))}
-                unit="%"
-                color="#f472b6"
-                gradientId="methane-gradient-history"
-              />
-            )}
-          </div>
+          {loading && !series ? (
+            <p className="text-sm text-muted-foreground">Memuat data historis...</p>
+          ) : series && series.statistics.count === 0 ? (
+            <p className="rounded-md border border-border p-6 text-sm text-muted-foreground">
+              Belum ada data pada rentang waktu ini.
+            </p>
+          ) : (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {(
+                  [
+                    ["Jumlah batch", statistics.count.toLocaleString("id-ID")],
+                    ["Rata-rata", formatStatistic(selectedStats.avg, definition.unit)],
+                    ["Minimum", formatStatistic(selectedStats.min, definition.unit)],
+                    ["Maksimum", formatStatistic(selectedStats.max, definition.unit)],
+                  ] as const
+                ).map(([label, value]) => (
+                  <Card key={label}>
+                    <CardHeader className="pb-2">
+                      <CardTitle className="text-sm font-medium text-muted-foreground">
+                        {label === "Rata-rata" || label === "Minimum" || label === "Maksimum"
+                          ? `${label} ${definition.label}`
+                          : label}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="text-lg font-semibold">{value}</CardContent>
+                  </Card>
+                ))}
+              </div>
 
-          {/* Data Table */}
+              <SensorHistoryChart
+                title={`Riwayat ${definition.label}`}
+                data={(series?.points ?? []).map((point) => ({
+                  time: formatChartTime(point.timestamp, timeRange),
+                  value: point.sensors[sensorType],
+                }))}
+                unit={definition.unit}
+                color={definition.color}
+                gradientId={`history-${sensorType}`}
+              />
+            </>
+          )}
+
           <SensorDataTable data={tableData} />
+          {nextBefore !== null && (
+            <Button
+              variant="outline"
+              onClick={() => void loadMore()}
+              disabled={loadingMore || refreshing}
+            >
+              {loadingMore ? "Memuat..." : "Muat lebih lama"}
+            </Button>
+          )}
         </main>
       </div>
     </div>
-  )
+  );
 }

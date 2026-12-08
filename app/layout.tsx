@@ -9,7 +9,7 @@ const _geistMono = Geist_Mono({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: 'Biodigester Monitoring System',
-  description: 'Real-time monitoring system for biodigester sensors including temperature, pressure, gas volume, and methane composition',
+  description: 'Monitoring biodigester sensors: temperature, pressure, MQ gas readings, flow rate, and volume.',
   generator: 'v0.app',
   icons: {
     icon: [
@@ -36,7 +36,7 @@ export default function RootLayout({
   children: React.ReactNode
 }>) {
   return (
-    <html lang="en">
+    <html lang="id">
       <body className={`font-sans antialiased`}>
         {children}
         <Analytics />

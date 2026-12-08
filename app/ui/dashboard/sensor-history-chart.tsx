@@ -13,7 +13,7 @@ import {
 
 interface DataPoint {
   time: string
-  value: number
+  value: number | null
 }
 
 interface SensorHistoryChartProps {
@@ -31,6 +31,18 @@ export function SensorHistoryChart({
   color,
   gradientId,
 }: SensorHistoryChartProps) {
+  const values = data
+    .map((point) => point.value)
+    .filter((value): value is number => value !== null && Number.isFinite(value));
+  const minValue = values.length > 0 ? Math.min(...values) : 0;
+  const maxValue = values.length > 0 ? Math.max(...values) : 1;
+  const valueRange = maxValue - minValue;
+  const padding = valueRange > 0 ? valueRange * 0.1 : Math.max(Math.abs(minValue) * 0.05, 0.01);
+  const valueDomain: [number, number] = [
+    minValue - padding,
+    maxValue + padding,
+  ];
+
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -39,45 +51,81 @@ export function SensorHistoryChart({
         </CardTitle>
       </CardHeader>
       <CardContent className="pt-0">
-        <div className="h-50">
+        <div className="h-56">
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+            <AreaChart
+              data={data}
+              margin={{ top: 10, right: 10, left: 10, bottom: 10 }}
+            >
               <defs>
                 <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={color} stopOpacity={0.3} />
                   <stop offset="100%" stopColor={color} stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid 
-                strokeDasharray="3 3" 
-                stroke="hsl(var(--border))" 
+              <CartesianGrid
+                strokeDasharray="3 3"
+                stroke="var(--muted-foreground)"
+                strokeOpacity={0.3}
                 vertical={false}
               />
-              <XAxis 
-                dataKey="time" 
-                tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+              <XAxis
+                dataKey="time"
+                interval="preserveStartEnd"
+                minTickGap={48}
+                tickMargin={8}
+                tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
                 tickLine={false}
-                axisLine={false}
+                axisLine={{
+                  stroke: "var(--muted-foreground)",
+                  strokeWidth: 1,
+                }}
+                label={{
+                  value: "Waktu (WITA)",
+                  position: "insideBottom",
+                  offset: -4,
+                  fill: "var(--muted-foreground)",
+                  fontSize: 11,
+                }}
               />
-              <YAxis 
-                tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 11 }}
+              <YAxis
+                orientation="right"
+                width={60}
+                domain={valueDomain}
+                tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
                 tickLine={false}
-                axisLine={false}
-                tickFormatter={(value) => `${value}`}
+                axisLine={{
+                  stroke: "var(--muted-foreground)",
+                  strokeWidth: 1,
+                }}
+                tickFormatter={(value: number) =>
+                  value.toLocaleString("id-ID", { maximumFractionDigits: 2 })
+                }
+                label={{
+                  value: `Nilai (${unit})`,
+                  angle: 90,
+                  position: "insideRight",
+                  fill: "var(--muted-foreground)",
+                  fontSize: 11,
+                }}
               />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: "hsl(var(--card))",
-                  border: "1px solid hsl(var(--border))",
+                  backgroundColor: "var(--card)",
+                  border: "1px solid var(--border)",
                   borderRadius: "8px",
-                  color: "hsl(var(--foreground))",
+                  color: "var(--foreground)",
                 }}
-                labelStyle={{ color: "hsl(var(--muted-foreground))" }}
-                formatter={(value: number) => [`${value.toFixed(1)} ${unit}`, title]}
+                labelStyle={{ color: "var(--muted-foreground)" }}
+                formatter={(value: number | null) => [
+                  value === null ? "—" : `${value.toFixed(2)} ${unit}`,
+                  title,
+                ]}
               />
               <Area
                 type="monotone"
                 dataKey="value"
+                connectNulls={false}
                 stroke={color}
                 strokeWidth={2}
                 fill={`url(#${gradientId})`}
