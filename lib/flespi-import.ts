@@ -7,10 +7,11 @@ import {
   type SensorReading,
 } from "@/lib/sensor-reading"; // ambil model data dan validasi penerimaan sensor reading dari flespi
 
-const PAGE_SIZE = 4_000;
+const PAGE_SIZE = 10000000;
 const MAX_PAGES_PER_RUN = 2;
 const MANUAL_IMPORT_WINDOW_MS = 5 * 60 * 1_000;
 const MAX_MANUAL_IMPORTS_PER_WINDOW = 2;
+const FLESPI_REQUEST_TIMEOUT_MS = 20_000;
 //GET /gw/devices/{dev-selector}/messages?data={“from”:X,“to”:Y}
 const FLESPI_MESSAGES_URL = "https://flespi.io/gw/devices"; // API restAPI 
 const CURSOR_OVERLAP_SECONDS = 1;
@@ -19,7 +20,6 @@ interface ImportCheckpoint {
   _id: string;
   from: number;
   to: number;
-  skip: number;
 }
 
 interface FlespiResponse {
@@ -139,21 +139,44 @@ function normalizeMessage(
     throw new Error("Flespi message is missing a valid server.timestamp");
   }
 
-  const recordedValue = message["time.Recorded"]?.trim();
-  const recordedAt =
-    recordedValue
-      ? new Date(recordedValue)
-      : null;
-  if (recordedAt && !Number.isFinite(recordedAt.getTime())) {
-    throw new Error('Flespi field "time.Recorded" must be a valid date');
+  const recordedValue = message["time.Recorded"];
+  let recordedTimestampEpoch: number | null = null;
+  if (typeof recordedValue === "string") {
+    const trimmedRecordedValue = recordedValue.trim();
+    if (trimmedRecordedValue) {
+      const recordedAt = new Date(trimmedRecordedValue);
+      if (!Number.isFinite(recordedAt.getTime())) {
+        throw new Error('Flespi field "time.Recorded" must be a valid date');
+      }
+      recordedTimestampEpoch = recordedAt.getTime() / 1_000;
+    }
+  } else if (typeof recordedValue === "number") {
+    if (!Number.isFinite(recordedValue)) {
+      throw new Error('Flespi field "time.Recorded" must be a finite timestamp');
+    }
+    recordedTimestampEpoch =
+      Math.abs(recordedValue) >= 100_000_000_000
+        ? recordedValue / 1_000
+        : recordedValue;
+    if (
+      !Number.isFinite(
+        new Date(recordedTimestampEpoch * 1_000).getTime(),
+      )
+    ) {
+      throw new Error('Flespi field "time.Recorded" must be a valid timestamp');
+    }
+  } else if (recordedValue !== null && recordedValue !== undefined) {
+    throw new Error(
+      'Flespi field "time.Recorded" must be a string, number, or null',
+    );
   }
   const sourceTimestampEpoch =
     message.timestamp === undefined || message.timestamp === null
       ? serverTimestampEpoch
       : finiteNumber(message.timestamp);
   const eventTimestampEpoch =
-    message["valid.Recorded"] === true && recordedAt
-      ? recordedAt.getTime() / 1_000
+    message["valid.Recorded"] === true && recordedTimestampEpoch !== null
+      ? recordedTimestampEpoch
       : sourceTimestampEpoch;
   if (eventTimestampEpoch === null) {
     throw new Error("Flespi message contains an invalid timestamp");
@@ -212,17 +235,28 @@ async function fetchPage(
 ): Promise<FlespiMessage[]> {
   const data = {
     count: PAGE_SIZE,
-    skip: checkpoint.skip,
     reverse: false,
     filter: `$server.timestamp >= ${checkpoint.from} && $server.timestamp <= ${checkpoint.to}`,
   };
   const url = new URL(`${FLESPI_MESSAGES_URL}/${encodeURIComponent(deviceId)}/messages`);
   url.searchParams.set("data", JSON.stringify(data));
 
+  const headers = { Authorization: `FlespiToken ${token}` };
+  const cache = "no-store";
+  console.info("Flespi request:", {
+    method: "GET",
+    url: url.toString(),
+    headers: { Authorization: "FlespiToken [REDACTED]" },
+    cache,
+    signal: { timeoutMs: FLESPI_REQUEST_TIMEOUT_MS },
+  });
   const response = await fetch(url, {
-    headers: { Authorization: `FlespiToken ${token}` },
-    cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
+    headers,
+    cache,
+    signal: AbortSignal.timeout(FLESPI_REQUEST_TIMEOUT_MS),
+  });
+  console.info("Flespi response:", {
+    status: response.status,
   });
   if (!response.ok) {
     throw new Error(`Flespi request failed with HTTP ${response.status}`);
@@ -244,6 +278,8 @@ async function runImport(
   const database = await getDatabase();
   const state = database.collection<ImportCheckpoint>("import_state");
   let checkpoint = await state.findOne({ _id: checkpointId });
+  let checkpointSource = "MongoDB import_state";
+  let mongoLatestServerTimestampEpoch: number | null = null;
 
   if (!checkpoint) {
     const latest = await readings
@@ -256,6 +292,7 @@ async function runImport(
         "No seed data found in MongoDB; run the CSV seed script before REST import",
       );
     }
+    mongoLatestServerTimestampEpoch = latest.serverTimestampEpoch;
     const from = Math.max(
       0,
       latest.serverTimestampEpoch - CURSOR_OVERLAP_SECONDS,
@@ -264,10 +301,20 @@ async function runImport(
       _id: checkpointId,
       from,
       to: Date.now() / 1_000,
-      skip: 0,
     };
     await state.insertOne(checkpoint);
+    checkpointSource = "MongoDB sensor_readings latest serverTimestampEpoch";
   }
+
+  console.info("Flespi import checkpoint:", {
+    deviceId,
+    source: checkpointSource,
+    mongoLatestServerTimestampEpoch,
+    fromEpochSeconds: checkpoint.from,
+    fromIso: new Date(checkpoint.from * 1_000).toISOString(),
+    toEpochSeconds: checkpoint.to,
+    toIso: new Date(checkpoint.to * 1_000).toISOString(),
+  });
 
   let pagesRead = 0;
   let recordsRead = 0;
@@ -331,7 +378,7 @@ async function runImport(
 
     checkpoint = {
       ...checkpoint,
-      skip: checkpoint.skip + messages.length,
+      from: normalized[normalized.length - 1].serverTimestampEpoch,
     };
     await state.replaceOne({ _id: checkpointId }, checkpoint, { upsert: true });
   }

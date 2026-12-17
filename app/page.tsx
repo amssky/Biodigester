@@ -15,6 +15,7 @@ import type {
 } from "@/lib/readings-client";
 import {
   formatChartTime,
+  formatChartTooltipTime,
   formatReadingTime,
   getRangeStart,
 } from "@/lib/readings-client";
@@ -54,7 +55,7 @@ export default function DashboardPage() {
       const [latestResponse, seriesResponse, historyResponse] = await Promise.all([
         fetch("/api/readings/latest?limit=1", { cache: "no-store" }),
         fetch(
-          `/api/readings/series?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&buckets=240`,
+          `/api/readings/series?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&timeRange=${timeRange}`,
           { cache: "no-store" },
         ),
         fetch(
@@ -184,7 +185,9 @@ export default function DashboardPage() {
                   key={chart.key}
                   title={`Riwayat ${chart.title}`}
                   data={(series?.points ?? []).map((point) => ({
+                    timestamp: point.timestamp,
                     time: formatChartTime(point.timestamp, timeRange),
+                    tooltipTime: formatChartTooltipTime(point.timestamp),
                     value: point.sensors[chart.key],
                   }))}
                   unit={chart.unit}

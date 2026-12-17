@@ -17,26 +17,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/component/select";
-
-interface MqttConfig {
-  brokerUrl: string;
-  deviceId: string;
-  topic: string;
-}
-
-interface LiveReading {
-  timestamp: number;
-  tempC: number | null;
-  pressureKpa: number | null;
-  mq135Ppm: number | null;
-  mq4Ppm: number | null;
-  flowRateAvgLMin: number | null;
-  flowVolumeIntervalL: number | null;
-  flowVolumeTotalL: number | null;
-  flowPulsesInterval: number | null;
-}
+import {
+  cacheLiveReading,
+  getCachedLiveReadings,
+  type LiveReading,
+} from "@/lib/live-readings-cache";
+import {
+  formatChartTime,
+  formatChartTooltipTime,
+  formatReadingTime,
+} from "@/lib/readings-client";
 
 type LiveSensorKey = Exclude<keyof LiveReading, "timestamp">;
+type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting";
+
+const MQTT_BROKER = "wss://mqtt.flespi.io:443";
+const MQTT_TOPIC = "flespi/message/gw/channels/1479173/+";
+const MQTT_TOKEN = "y0RFHf5B661oS8vqPJaUG2khDHR0rpeSunZgxdl5kfvx6xEuMEjJGNAl8HyDCXqD"; // Isi token Flespi read-only di sini.
 
 const liveSensorDefinitions: Record<
   LiveSensorKey,
@@ -59,14 +56,6 @@ const liveSensorDefinitions: Record<
     color: "#38bdf8",
   },
 };
-
-type ConnectionState =
-  | "loading"
-  | "disconnected"
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "error";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -148,10 +137,8 @@ function formatValue(value: number | null, unit: string) {
 
 export default function MonitoringPage() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [config, setConfig] = useState<MqttConfig | null>(null);
-  const [token, setToken] = useState("");
   const [connectionState, setConnectionState] =
-    useState<ConnectionState>("loading");
+    useState<ConnectionState>("disconnected");
   const [reading, setReading] = useState<LiveReading | null>(null);
   const [recentReadings, setRecentReadings] = useState<LiveReading[]>([]);
   const [chartSensor, setChartSensor] = useState<LiveSensorKey>("tempC");
@@ -160,140 +147,130 @@ export default function MonitoringPage() {
   const [messageError, setMessageError] = useState("");
   const [connectionError, setConnectionError] = useState("");
   const clientRef = useRef<MqttClient | null>(null);
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const reconnectAttemptRef = useRef(0);
-  const shouldReconnectRef = useRef(false);
   const recentReadingsRef = useRef<LiveReading[]>([]);
+  const latestReadingRef = useRef<LiveReading | null>(null);
+  const latestMessageAtRef = useRef<number | null>(null);
+  const pendingRenderRef = useRef(false);
+  const pendingConsoleRowsRef = useRef<Record<string, unknown>[]>([]);
+  const hasReceivedMessage = lastMessageAt !== null;
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/mqtt-config", { cache: "no-store" })
-      .then(async (response) => {
-        const body = await response.json();
-        if (!response.ok) throw new Error(body.error || "Konfigurasi MQTT gagal");
-        if (active) {
-          setConfig(body as MqttConfig);
-          setConnectionState("disconnected");
-        }
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setConnectionError(
-          error instanceof Error ? error.message : "Konfigurasi MQTT gagal",
-        );
-        setConnectionState("error");
-      });
-    return () => {
-      active = false;
-    };
+    const cached = getCachedLiveReadings(MQTT_TOPIC);
+    if (!cached) return;
+    latestReadingRef.current = cached.reading;
+    recentReadingsRef.current = cached.recentReadings;
+    latestMessageAtRef.current = cached.lastMessageAt;
+    setReading(cached.reading);
+    setRecentReadings(cached.recentReadings);
+    setLastMessageAt(cached.lastMessageAt);
   }, []);
 
-  const disconnect = useCallback(() => {
-    shouldReconnectRef.current = false;
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
+  useEffect(() => () => {
     clientRef.current?.end(true);
     clientRef.current = null;
-    setToken("");
-    setConnectionState("disconnected");
   }, []);
 
-  useEffect(() => disconnect, [disconnect]);
+  function disconnect() {
+    clientRef.current?.end(true);
+    clientRef.current = null;
+    setConnectionState("disconnected");
+  }
 
   useEffect(() => {
-    if (lastMessageAt === null) return;
+    if (!hasReceivedMessage) return;
     const interval = setInterval(() => setClock(Date.now()), 1_000);
     return () => clearInterval(interval);
-  }, [lastMessageAt]);
+  }, [hasReceivedMessage]);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (!pendingRenderRef.current) return;
+      pendingRenderRef.current = false;
+      if (latestReadingRef.current) setReading(latestReadingRef.current);
+      setRecentReadings([...recentReadingsRef.current]);
+      setLastMessageAt(latestMessageAtRef.current);
+    }, 100);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    if (!reading || pendingConsoleRowsRef.current.length === 0) return;
+    const displayedAtUnix = (Date.now() / 1_000).toFixed(6);
+    const rows = pendingConsoleRowsRef.current.splice(0).map((row) => ({
+      ...row,
+      "web.displayedAt": displayedAtUnix,
+    }));
+    console.table(rows);
+  }, [reading]);
 
   const connect = useCallback(() => {
-    if (!config || !token.trim()) return;
-    shouldReconnectRef.current = true;
-    reconnectAttemptRef.current = 0;
+    if (!MQTT_TOKEN.trim()) return;
     setConnectionError("");
     setMessageError("");
     setConnectionState("connecting");
+    const client = mqtt.connect(MQTT_BROKER, {
+      username: `FlespiToken ${MQTT_TOKEN.trim()}`,
+      clientId: `biodi_${Math.random().toString(16).slice(2, 10)}`,
+      clean: true,
+      reconnectPeriod: 1_000,
+    });
+    clientRef.current = client;
 
-    const openConnection = () => {
-      if (!shouldReconnectRef.current) return;
-      const client = mqtt.connect(config.brokerUrl, {
-        username: token.trim(),
-        clientId: `biodi_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`,
-        clean: true,
-        connectTimeout: 10_000,
-        reconnectPeriod: 0,
+    client.on("connect", () => {
+      setConnectionState("connected");
+      client.subscribe(MQTT_TOPIC, (error) => {
+        if (error) setConnectionError(`Gagal subscribe: ${error.message}`);
       });
-      clientRef.current = client;
-
-      client.on("connect", () => {
-        reconnectAttemptRef.current = 0;
-        setConnectionState("connected");
-        client.subscribe(config.topic, { qos: 0 }, (error) => {
-          if (error) {
-            setConnectionError(`Gagal subscribe ke topic: ${error.message}`);
-          }
-        });
-      });
-
-      client.on("message", (_topic, payload) => {
-        try {
-          const parsed = JSON.parse(payload.toString()) as unknown;
-          const normalized = normalizeLiveMessage(parsed);
-          setReading(normalized);
-          recentReadingsRef.current = [
-            ...recentReadingsRef.current,
-            normalized,
-          ].slice(-60);
-          setRecentReadings(recentReadingsRef.current);
-          setLastMessageAt(Date.now());
-          setMessageError("");
-        } catch (error) {
-          setMessageError(
-            error instanceof Error ? error.message : "Payload MQTT tidak valid",
-          );
+    });
+    client.on("reconnect", () => setConnectionState("reconnecting"));
+    client.on("message", (_topic, payload) => {
+      const receivedAtUnix = (Date.now() / 1_000).toFixed(6);
+      try {
+        const parsedPayload: unknown = JSON.parse(payload.toString());
+        if (!isRecord(parsedPayload)) {
+          throw new Error("Payload MQTT harus berupa object JSON");
         }
-      });
-
-      client.on("error", (error) => {
-        setConnectionError(error.message);
-      });
-
-      client.on("close", () => {
-        if (!shouldReconnectRef.current || reconnectTimerRef.current) return;
-        const delay = Math.min(
-          1_000 * 2 ** reconnectAttemptRef.current,
-          30_000,
+        const normalized = normalizeLiveMessage(
+          parsedPayload,
         );
-        reconnectAttemptRef.current += 1;
-        setConnectionState("reconnecting");
-        reconnectTimerRef.current = setTimeout(() => {
-          reconnectTimerRef.current = null;
-          openConnection();
-        }, delay);
-      });
-    };
+        pendingConsoleRowsRef.current.push({
+          ...parsedPayload,
+          "client.receivedAt": receivedAtUnix,
+        });
+        latestReadingRef.current = normalized;
+        latestMessageAtRef.current = Date.now();
+        const cached = cacheLiveReading(
+          MQTT_TOPIC,
+          normalized,
+          latestMessageAtRef.current,
+        );
+        recentReadingsRef.current = cached.recentReadings;
+        pendingRenderRef.current = true;
+        setMessageError("");
+      } catch (error) {
+        setMessageError(
+          error instanceof Error ? error.message : "Payload MQTT tidak valid",
+        );
+      }
+    });
+    client.on("error", (error) => setConnectionError(error.message));
+  }, []);
 
-    openConnection();
-  }, [config, token]);
+  useEffect(() => {
+    if (MQTT_TOKEN.trim()) connect();
+  }, [connect]);
 
   const statusLabel: Record<ConnectionState, string> = {
-    loading: "Memuat konfigurasi",
     disconnected: "Terputus",
     connecting: "Menghubungkan",
     connected: "Terhubung",
     reconnecting: "Mencoba menghubungkan kembali",
-    error: "Kesalahan",
   };
   const chartDefinition = liveSensorDefinitions[chartSensor];
   const chartData = recentReadings.map((item) => ({
-    time: new Intl.DateTimeFormat("id-ID", {
-      timeZone: "Asia/Makassar",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    }).format(new Date(item.timestamp * 1_000)),
+    timestamp: item.timestamp,
+    time: formatChartTime(item.timestamp, "live"),
+    tooltipTime: formatChartTooltipTime(item.timestamp),
     value: item[chartSensor],
   }));
 
@@ -315,50 +292,26 @@ export default function MonitoringPage() {
             <CardContent className="space-y-4">
               <p className="text-sm text-muted-foreground">
                 Status: <strong>{statusLabel[connectionState]}</strong>
-                {config ? ` · Device ${config.deviceId}` : ""}
               </p>
               <p className="break-all text-xs text-muted-foreground">
-                Broker: {config?.brokerUrl ?? "Memuat..."}
-                {config ? ` · Topic: ${config.topic}` : ""}
+                Broker: {MQTT_BROKER} · Topic: {MQTT_TOPIC}
               </p>
-              <form
-                className="flex flex-col gap-3 sm:flex-row"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  connect();
-                }}
-              >
-                <input
-                  type="password"
-                  autoComplete="off"
-                  aria-label="Flespi MQTT read-only token"
-                  placeholder="Token Flespi read-only untuk subscribe"
-                  value={token}
-                  onChange={(event) => setToken(event.target.value)}
-                  disabled={
-                    connectionState === "connected" ||
-                    connectionState === "connecting" ||
-                    connectionState === "reconnecting"
-                  }
-                  className="min-w-0 flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm"
-                />
-                {connectionState === "connected" ||
-                connectionState === "connecting" ||
-                connectionState === "reconnecting" ? (
-                  <Button type="button" variant="outline" onClick={disconnect}>
-                    Putuskan
-                  </Button>
-                ) : (
-                  <Button type="submit" disabled={!config || !token.trim()}>
-                    Hubungkan
-                  </Button>
-                )}
-              </form>
-              <p className="text-xs text-muted-foreground">
-                Masukkan token Flespi read-only khusus untuk subscribe realtime.
-                Token ini terpisah dari token import dan hanya berada di memori
-                tab browser; token tidak disimpan di server atau local storage.
-              </p>
+              {connectionState === "connected" ||
+              connectionState === "connecting" ||
+              connectionState === "reconnecting" ? (
+                <Button type="button" variant="outline" onClick={disconnect}>
+                  Putuskan
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  onClick={connect}
+                  disabled={!MQTT_TOKEN.trim()}
+                >
+                  Hubungkan
+                </Button>
+              )}
+            
               {connectionError && (
                 <p role="alert" className="text-sm text-destructive">
                   Koneksi: {connectionError}
@@ -376,12 +329,7 @@ export default function MonitoringPage() {
             <>
               <div className="flex flex-col justify-between gap-2 text-sm text-muted-foreground sm:flex-row sm:items-center">
                 <p>
-                  Waktu data:{" "}
-                  {new Intl.DateTimeFormat("id-ID", {
-                    timeZone: "Asia/Makassar",
-                    dateStyle: "medium",
-                    timeStyle: "medium",
-                  }).format(new Date(reading.timestamp * 1_000))}
+                  Waktu data: {formatReadingTime(reading.timestamp)} WITA
                 </p>
                 <p>
                   Diterima{" "}
@@ -463,7 +411,7 @@ export default function MonitoringPage() {
           ) : (
             <p className="rounded-md border border-border p-6 text-sm text-muted-foreground">
               Menunggu pesan sensor. Pastikan device mengirim data dan token
-              memiliki izin subscribe ke topic device tersebut.
+              memiliki izin subscribe ke topic {MQTT_TOPIC}.
             </p>
           )}
         </main>

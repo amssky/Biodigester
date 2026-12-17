@@ -31,7 +31,7 @@ export interface FlespiMessage {
   "sensors.flow_volume_interval_l"?: number | null;
   "sensors.flow_volume_total_l"?: number | null;
   "sensors.flow_pulses_interval"?: number | null;
-  "time.Recorded"?: string | null;
+  "time.Recorded"?: string | number | null;
   "valid.Recorded"?: boolean | null;
 }
 

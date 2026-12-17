@@ -3,29 +3,35 @@ import type {
   HistoryStatistics,
   ReadingHistoryPoint,
 } from "@/lib/readings-client";
+import { getSeriesIntervalSeconds } from "@/lib/readings-client";
 import { getSensorReadings } from "@/lib/mongodb";
 import {
   getConfiguredDeviceId,
   parseDateParameter,
-  parseLimitParameter,
   RequestValidationError,
 } from "@/lib/sensor-reading";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1_000;
+const MAX_RANGE_MS = 32 * 24 * 60 * 60 * 1_000;
 
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const from = parseDateParameter(url.searchParams.get("from"), "from");
     const to = parseDateParameter(url.searchParams.get("to"), "to");
-    const buckets = parseLimitParameter(
-      url.searchParams.get("buckets"),
-      240,
-      1_000,
-    );
+    const requestedRange = url.searchParams.get("timeRange") ?? "1d";
+    if (
+      requestedRange !== "1d" &&
+      requestedRange !== "1w" &&
+      requestedRange !== "1m"
+    ) {
+      throw new RequestValidationError(
+        'Query parameter "timeRange" must be one of "1d", "1w", or "1m"',
+      );
+    }
+    const intervalSeconds = getSeriesIntervalSeconds(requestedRange);
 
     if (from > to) {
       throw new RequestValidationError(
@@ -38,10 +44,6 @@ export async function GET(request: Request) {
 
     const fromEpoch = from.getTime() / 1_000;
     const toEpoch = to.getTime() / 1_000;
-    const bucketWidthSeconds = Math.max(
-      (toEpoch - fromEpoch) / buckets,
-      1,
-    );
     const readings = await getSensorReadings();
     const [result] = await readings
       .aggregate<{
@@ -59,23 +61,24 @@ export async function GET(request: Request) {
             points: [
               {
                 $set: {
-                  bucket: {
-                    $floor: {
-                      $divide: [
-                        { $subtract: ["$eventTimestampEpoch", fromEpoch] },
-                        bucketWidthSeconds,
-                      ],
-                    },
+                  bucketEpoch: {
+                    $multiply: [
+                      {
+                        $floor: {
+                          $divide: [
+                            "$eventTimestampEpoch",
+                            intervalSeconds,
+                          ],
+                        },
+                      },
+                      intervalSeconds,
+                    ],
                   },
                 },
               },
               {
-                $sort: { eventTimestampEpoch: 1 as const },
-              },
-              {
                 $group: {
-                  _id: "$bucket",
-                  timestamp: { $min: "$eventTimestampEpoch" },
+                  _id: "$bucketEpoch",
                   sampleCount: { $sum: 1 },
                   tempC: { $avg: "$sensors.tempC" },
                   pressureKpa: { $avg: "$sensors.pressureKpa" },
@@ -83,17 +86,17 @@ export async function GET(request: Request) {
                   mq4Ppm: { $avg: "$sensors.mq4Ppm" },
                   flowRateAvgLMin: { $avg: "$sensors.flowRateAvgLMin" },
                   flowVolumeIntervalL: {
-                    $avg: "$sensors.flowVolumeIntervalL",
+                    $sum: "$sensors.flowVolumeIntervalL",
                   },
-                  flowVolumeTotalL: { $last: "$sensors.flowVolumeTotalL" },
+                  flowVolumeTotalL: { $max: "$sensors.flowVolumeTotalL" },
                   flowPulsesInterval: { $avg: "$sensors.flowPulsesInterval" },
                 },
               },
-              { $sort: { timestamp: 1 as const } },
+              { $sort: { _id: 1 as const } },
               {
                 $project: {
                   _id: 0,
-                  timestamp: 1,
+                  timestamp: "$_id",
                   sampleCount: 1,
                   sensors: {
                     tempC: "$tempC",

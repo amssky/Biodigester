@@ -35,6 +35,7 @@ import {
 } from "@/lib/readings-cache";
 import {
   formatChartTime,
+  formatChartTooltipTime,
   formatReadingTime,
   getRangeStart,
 } from "@/lib/readings-client";
@@ -134,7 +135,7 @@ export default function HistoryPage() {
       const to = new Date().toISOString();
       const [seriesResponse, historyResponse] = await Promise.all([
         fetch(
-          `/api/readings/series?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&buckets=300`,
+          `/api/readings/series?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&timeRange=${timeRange}`,
           { cache: "no-store" },
         ),
         fetch(
@@ -394,7 +395,9 @@ export default function HistoryPage() {
               <SensorHistoryChart
                 title={`Riwayat ${definition.label}`}
                 data={(series?.points ?? []).map((point) => ({
+                  timestamp: point.timestamp,
                   time: formatChartTime(point.timestamp, timeRange),
+                  tooltipTime: formatChartTooltipTime(point.timestamp),
                   value: point.sensors[sensorType],
                 }))}
                 unit={definition.unit}

@@ -11,7 +11,7 @@ import {
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1_000;
+const MAX_RANGE_MS = 32 * 24 * 60 * 60 * 1_000;
 const MAX_LIMIT = 1_000;
 
 export async function GET(request: Request) {

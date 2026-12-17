@@ -67,31 +67,35 @@ The MongoDB collection is `sensor_readings`; the import cursor is stored in
 
 - `GET /api/readings/latest?limit=24` returns up to 100 recent readings.
 - `GET /api/readings/history?from=<ISO>&to=<ISO>&limit=500` returns readings
-  for a required range of at most 31 days, based on sensor event time, with a
+  for a required range of at most 32 days, based on sensor event time, with a
   maximum page size of 1,000. Pass the returned `nextBefore` value as `before`
   to request the next page.
 
 These APIs read Flespi-imported records. Dashboard and Data Historis now use
-persisted readings; the series endpoint aggregates long ranges into a bounded
-number of chart points and computes statistics over the full selected range.
+persisted readings; the series endpoint aggregates readings into fixed
+wall-clock intervals (1 minute for `1d`, 10 minutes for `1w`, and 30 minutes
+for `1m`) and computes statistics over the full selected range.
 
 ## Live MQTT monitoring
 
 The Monitoring page (`/monitoring`) connects from the browser directly to
-`wss://mqtt.flespi.io:443` and subscribes to
-`flespi/message/gw/devices/<FLESPI_DEVICE_ID>`. Enter a dedicated Flespi token
-with only the required read/subscribe access for this device. The token stays
-in browser memory for that page session; it is not stored in `.env`, sent to a
-Next.js API, or persisted in local storage. Do not enter a full-access account
-token. Live MQTT messages travel directly between the browser and Flespi; the
-app only makes one initial request to read the public device/topic config.
+`wss://mqtt.flespi.io:443` and subscribes to `sensor/data`. Set the
+`MQTT_TOKEN` constant near the top of `app/monitoring/page.tsx` to a dedicated
+Flespi token with only the required read/subscribe access. The token is part
+of the browser app, so do not use a full-access account token. Live MQTT
+messages travel directly between the browser and Flespi.
 
 This live connection is independent of historical storage. MQTT messages
-received by the browser are not automatically written to MongoDB.
+received by the browser are not automatically written to MongoDB. The page
+keeps the most recent 360 messages per device in a temporary in-memory cache and
+renders buffered updates every 100 ms. The cache survives page navigation in
+the same tab session, but is cleared when the browser reloads or closes.
 
 ## Security notes
 
-- Never commit `.env.local` or put MongoDB/Flespi credentials in client code.
+- Never commit `.env.local` or expose server-side MongoDB/import credentials.
+  The Monitoring page's `MQTT_TOKEN` is sent to the browser; use a separate
+  read-only token restricted to the required MQTT topic.
 - A Flespi token was previously present in experimental Python files under
   `coretan`; revoke/rotate that token before using imports. Those Python files
   are prototypes and are not used by this Next.js implementation.

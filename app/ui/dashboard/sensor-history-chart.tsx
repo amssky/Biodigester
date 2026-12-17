@@ -12,7 +12,9 @@ import {
 } from "recharts"
 
 interface DataPoint {
+  timestamp: number
   time: string
+  tooltipTime: string
   value: number | null
 }
 
@@ -42,6 +44,17 @@ export function SensorHistoryChart({
     minValue - padding,
     maxValue + padding,
   ];
+  const axisLabels = new Map(
+    data.map((point) => [point.timestamp, point.time] as const),
+  )
+  const seenMinutes = new Set<number>()
+  const axisTicks: number[] = []
+  for (const point of data) {
+    const minute = Math.floor(point.timestamp / 60)
+    if (seenMinutes.has(minute)) continue
+    seenMinutes.add(minute)
+    axisTicks.push(point.timestamp)
+  }
 
   return (
     <Card>
@@ -70,7 +83,14 @@ export function SensorHistoryChart({
                 vertical={false}
               />
               <XAxis
-                dataKey="time"
+                dataKey="timestamp"
+                type="number"
+                scale="time"
+                domain={["dataMin", "dataMax"]}
+                ticks={axisTicks}
+                tickFormatter={(timestamp: number) =>
+                  axisLabels.get(timestamp) ?? ""
+                }
                 interval="preserveStartEnd"
                 minTickGap={48}
                 tickMargin={8}
@@ -117,6 +137,10 @@ export function SensorHistoryChart({
                   color: "var(--foreground)",
                 }}
                 labelStyle={{ color: "var(--muted-foreground)" }}
+                labelFormatter={(_label, payload) => {
+                  const tooltipTime = payload[0]?.payload?.tooltipTime;
+                  return typeof tooltipTime === "string" ? tooltipTime : "";
+                }}
                 formatter={(value: number | null) => [
                   value === null ? "—" : `${value.toFixed(2)} ${unit}`,
                   title,

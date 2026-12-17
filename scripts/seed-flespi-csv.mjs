@@ -7,7 +7,7 @@ const BATCH_SIZE = 500;
 const DEFAULT_CSV_PATH = join(
   process.cwd(),
   "coretan",
-  "flespi_ESP32_history.csv",
+  "Biodiku.csv",
 );
 
 function parseCsvLine(line) {
